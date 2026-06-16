@@ -59,14 +59,19 @@ while(1) {
 	}
 
 	my %counter;
+	my %processes;
 	my $processlist = $dbh->prepare("SHOW PROCESSLIST");
 	$processlist->execute();
 	while(my $process = $processlist->fetchrow_hashref()) {
+		next if is_system_mysql_user($process->{'User'});
 		if($config->{'cpanel'}) {
 			my($cpuser,$dbuser) = split /_/, $process->{'User'}, 2;
+			next unless defined $dbuser && length $dbuser;
 			$counter{$cpuser}++;
+			push @{$processes{$cpuser}}, $process;
 		} else {
 			$counter{$process->{'User'}}++;
+			push @{$processes{$process->{'User'}}}, $process;
 		}
 	}
 
@@ -74,38 +79,18 @@ while(1) {
 		## Whitelist Check - skip whitelisted users
 		next if exists $whitelist->{$user};
 
-		## User Limit Check
-		if(exists $user_limits->{$user}) {
-			next if $user_limits->{$user} eq 0;
-			if($counter{$user} > $user_limits->{$user}) {
-				notify_admin($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_admin'};
-				notify_user($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_user'};
-				kill_connections($user) if $config->{'kill_connections'};
+		my $limit = get_effective_limit($user);
+		next unless defined $limit;
+		next if $limit eq 0;
+		if($counter{$user} > $limit) {
+			notify_admin($user, $limit, $counter{$user}) if $config->{'notify_admin'};
+			notify_user($user, $limit, $counter{$user}) if $config->{'notify_user'};
+			if($config->{'kill_connections'}) {
+				my $killed = kill_connections($user, $limit, $processes{$user});
+				log_event($user, $counter{$user}, $limit, "auto_kill_excess:$killed");
+			} else {
+				log_event($user, $counter{$user}, $limit, "alert_only");
 			}
-			next;
-		}
-		## Package Limit Check, only for cpanel servers
-		if($config->{'cpanel'}) {
-			my $cpanel_user_details = get_cpanel_user_details($user);
-			if(exists $package_limits->{$cpanel_user_details->{'PLAN'}}) {
-				next if $package_limits->{$cpanel_user_details->{'PLAN'}} eq 0;
-				if($counter{$user} > $package_limits->{$cpanel_user_details->{'PLAN'}}) {
-					notify_admin($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_admin'};
-					notify_user($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_user'};
-					kill_connections($user) if $config->{'kill_connections'};
-				}
-				next;
-			}
-		}
-		## Global Limit Check
-		if(exists($config->{'connection_limit'})) {
-			next if $config->{'connection_limit'} eq 0;
-			if($counter{$user} > $config->{'connection_limit'}) {
-				notify_admin($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_admin'};
-				notify_user($user, $user_limits->{$user}, $counter{$user}) if $config->{'notify_user'};
-				kill_connections($user) if $config->{'kill_connections'};
-			}
-			next;
 		}
 	}
 	sleep $config->{'check_interval'};
@@ -256,6 +241,30 @@ sub get_cpanel_wwwacct_conf() {
 	return \%contents;
 }
 
+sub is_system_mysql_user {
+	my($mysql_user) = @_;
+	return 1 unless defined $mysql_user && length $mysql_user;
+	return $mysql_user =~ /^(root|mysql|system user|event_scheduler)$/ ? 1 : 0;
+}
+
+sub get_effective_limit {
+	my($user) = @_;
+
+	if(exists $user_limits->{$user}) {
+		return $user_limits->{$user};
+	}
+
+	if($config->{'cpanel'}) {
+		my $cpanel_user_details = get_cpanel_user_details($user);
+		if(exists $cpanel_user_details->{'PLAN'} && exists $package_limits->{$cpanel_user_details->{'PLAN'}}) {
+			return $package_limits->{$cpanel_user_details->{'PLAN'}};
+		}
+	}
+
+	return $config->{'connection_limit'} if exists $config->{'connection_limit'};
+	return;
+}
+
 
 sub notify_admin() {
 	my($user, $limit, $connections) = @_;
@@ -333,17 +342,53 @@ sub get_cpanel_user_details() {
 	return \%user_details;
 }
 
-sub kill_connections() {
-	my($user) = @_;
+sub kill_connections {
+	my($user, $limit, $processes) = @_;
+	my @rows;
 
-	my $processlist = $dbh->prepare("SHOW PROCESSLIST");
-	$processlist->execute();
-	while(my $row = $processlist->fetchrow_hashref()) {
-		$dbh->do("kill " . $row->{'Id'}) if $row->{'User'} =~ /^$user\_/ && $config->{'cpanel'};
-		$dbh->do("kill " . $row->{'Id'}) if $row->{'User'} =~ /^$user$/;
+	if($processes && ref($processes) eq 'ARRAY') {
+		@rows = @$processes;
+	} else {
+		my $processlist = $dbh->prepare("SHOW PROCESSLIST");
+		$processlist->execute();
+		while(my $row = $processlist->fetchrow_hashref()) {
+			next if is_system_mysql_user($row->{'User'});
+			if($config->{'cpanel'}) {
+				my($cpuser,$dbuser) = split /_/, $row->{'User'}, 2;
+				next unless defined $dbuser && length $dbuser;
+				push @rows, $row if $cpuser eq $user;
+			} else {
+				push @rows, $row if $row->{'User'} eq $user;
+			}
+		}
 	}
 
-	return 1;
+	my $excess = scalar(@rows) - $limit;
+	return 0 if $excess <= 0;
+
+	my @targets = sort {
+		my $a_sleep = (($a->{'Command'} || '') eq 'Sleep') ? 0 : 1;
+		my $b_sleep = (($b->{'Command'} || '') eq 'Sleep') ? 0 : 1;
+		$a_sleep <=> $b_sleep || ($b->{'Time'} || 0) <=> ($a->{'Time'} || 0)
+	} @rows;
+
+	my $killed = 0;
+	for(my $i = 0; $i < $excess && $i < @targets; $i++) {
+		my $id = int($targets[$i]->{'Id'} || 0);
+		next unless $id > 0;
+		$dbh->do("KILL $id");
+		$killed++;
+	}
+
+	return $killed;
+}
+
+sub log_event {
+	my($user, $connections, $limit, $action) = @_;
+	my $line = POSIX::strftime('%Y-%m-%d %H:%M:%S', localtime) . '|' . $user . '|' . $connections . '|' . $limit . '|' . $action . "\n";
+	open my $fh, '>>', '/var/log/watchmysql.history' or return;
+	print $fh $line;
+	close $fh;
 }
 
 sub daemonize {
@@ -387,4 +432,3 @@ sub showversion {
 	print "WatchMySQL version: ", $VERSION, "\n";
 	exit 0;
 }
-

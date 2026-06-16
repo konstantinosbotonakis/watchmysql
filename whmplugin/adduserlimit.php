@@ -38,7 +38,7 @@ $preselected = $_GET['user'] ?? '';
                         </div>
                         <div class="col-md-4">
                             <label class="form-label fw-bold">Connection Limit</label>
-                            <input type="number" name="limit" value="<?php echo intval($global_config['connection_limit'] ?? 10); ?>" class="form-control" min="0" required>
+                            <input type="number" name="limit" value="<?php echo intval($global_config['connection_limit'] ?? 50); ?>" class="form-control" min="0" required>
                         </div>
                         <div class="col-md-3">
                             <button type="submit" class="btn btn-primary w-100"><i class="bi bi-check-lg"></i> Save Limit</button>

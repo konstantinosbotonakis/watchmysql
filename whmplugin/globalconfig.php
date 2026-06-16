@@ -20,6 +20,15 @@ if (isset($_POST['action']) && $_POST['action'] == 'test_email') {
     }
 }
 
+if (isset($_POST['action']) && $_POST['action'] == 'sync_native_limits') {
+    $result = $watchmysql->sync_native_user_limits();
+    if ($result !== false) {
+        $success = 'Native MySQL limits synced for ' . intval($result) . ' MySQL user(s).';
+    } else {
+        $error = 'Failed sync native MySQL limits. ' . ($watchmysql->get_errors_string() ?: '');
+    }
+}
+
 $global_config = $watchmysql->get_global_config();
 ?>
         <h4 class="mb-3 mt-2">Global Configuration</h4>
@@ -67,24 +76,34 @@ $global_config = $watchmysql->get_global_config();
                                 <option value="1" <?php echo ($global_config['kill_connections'] ?? '1') == '1' ? 'selected' : ''; ?>>Enabled</option>
                                 <option value="0" <?php echo ($global_config['kill_connections'] ?? '1') == '0' ? 'selected' : ''; ?>>Disabled</option>
                             </select>
-                            <div class="form-text">Kill all MySQL connections when a user exceeds their limit.</div>
+                            <div class="form-text">Trim excess MySQL connections when a user exceeds their limit.</div>
                         </div>
                     </div>
                     <div class="row mb-3">
                         <label class="col-sm-3 col-form-label fw-bold">Check Interval</label>
                         <div class="col-sm-6">
                             <div class="input-group">
-                                <input type="number" name="check_interval" value="<?php echo intval($global_config['check_interval'] ?? 900); ?>" class="form-control" min="300">
+                <input type="number" name="check_interval" value="<?php echo intval($global_config['check_interval'] ?? 30); ?>" class="form-control" min="30">
                                 <span class="input-group-text">seconds</span>
                             </div>
-                            <div class="form-text">How often the daemon checks for violations. Minimum 300s (5 min), default 900s (15 min).</div>
+                            <div class="form-text">How often the daemon checks for violations. Minimum 30s, default 30s.</div>
                         </div>
                     </div>
                     <div class="row mb-3">
                         <label class="col-sm-3 col-form-label fw-bold">Default Connection Limit</label>
                         <div class="col-sm-6">
-                            <input type="number" name="connection_limit" value="<?php echo intval($global_config['connection_limit'] ?? 10); ?>" class="form-control" min="0">
+        <input type="number" name="connection_limit" value="<?php echo intval($global_config['connection_limit'] ?? 50); ?>" class="form-control" min="0">
                             <div class="form-text">Global limit for all users without a specific user or package limit. Set to 0 to disable.</div>
+                        </div>
+                    </div>
+                    <div class="row mb-3">
+                        <label class="col-sm-3 col-form-label fw-bold">Native MySQL Limits</label>
+                        <div class="col-sm-6">
+                            <select name="native_user_limits" class="form-select">
+                                <option value="0" <?php echo ($global_config['native_user_limits'] ?? '0') == '0' ? 'selected' : ''; ?>>Disabled</option>
+                                <option value="1" <?php echo ($global_config['native_user_limits'] ?? '0') == '1' ? 'selected' : ''; ?>>Enabled</option>
+                            </select>
+                            <div class="form-text">When enabled, use the sync button below to apply MAX_USER_CONNECTIONS to cPanel-owned MySQL users.</div>
                         </div>
                     </div>
                     <div class="row mb-3">
@@ -109,11 +128,17 @@ $global_config = $watchmysql->get_global_config();
             <div class="card-header"><i class="bi bi-envelope"></i> Test Notifications</div>
             <div class="card-body">
                 <p class="mb-2">Send a test notification email to verify that the mail delivery path is working correctly.</p>
-                <form method="post">
-                    <input type="hidden" name="action" value="test_email">
-                    <button type="submit" class="btn btn-outline-primary"><i class="bi bi-send"></i> Send Test Email</button>
-                </form>
+                    <form method="post">
+                        <input type="hidden" name="action" value="test_email">
+                        <button type="submit" class="btn btn-outline-primary"><i class="bi bi-send"></i> Send Test Email</button>
+                    </form>
+                    <hr>
+                    <p class="mb-2">Apply configured effective limits to MySQL's native <code>MAX_USER_CONNECTIONS</code> values.</p>
+                    <form method="post">
+                        <input type="hidden" name="action" value="sync_native_limits">
+                        <button type="submit" class="btn btn-outline-secondary"><i class="bi bi-database-check"></i> Sync Native MySQL Limits</button>
+                    </form>
+                </div>
             </div>
-        </div>
 
 <?php include_once('footer.php'); ?>
