@@ -12,6 +12,7 @@ A cPanel/WHM plugin that monitors MySQL concurrent connections per user and enfo
 - **MySQL Server Status** -- key metrics, connection headroom, query statistics
 - **Per-User Limits** -- override global limits for specific users, with effective limit visibility
 - **Per-Package Limits** -- set limits based on cPanel hosting packages
+- **Native MySQL Limits** -- optional manual sync to MySQL `MAX_USER_CONNECTIONS`
 - **User Whitelist** -- exempt backup/monitoring users from enforcement
 - **Email Notifications** -- alert admins and users when limits are exceeded, with a test button
 - **Connection History** -- log of all kill/alert events with filtering
@@ -58,12 +59,14 @@ The daemon reads from `/etc/watchmysql.config`:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `connection_limit` | `10` | Global max connections per user (0 = disabled) |
-| `check_interval` | `900` | Seconds between checks (min 300) |
-| `kill_connections` | `1` | Kill connections when limit exceeded |
+| `connection_limit` | `50` | Global max connections per user (0 = disabled) |
+| `check_interval` | `30` | Seconds between checks (min 30) |
+| `kill_connections` | `1` | Trim excess connections when limit exceeded |
 | `notify_admin` | `1` | Email admin on violations |
 | `notify_user` | `1` | Email user on violations |
 | `slow_query_threshold` | `30` | Seconds before a query is flagged as slow |
+| `native_user_limits` | `0` | Enable manual sync to MySQL `MAX_USER_CONNECTIONS` |
+| `native_user_limits_sync` | `manual` | Native sync mode; limits are only applied by explicit sync |
 | `automatic_updates` | `1` | Check for updates nightly |
 
 **Limit priority order:** Per-user limit > Package limit > Global limit

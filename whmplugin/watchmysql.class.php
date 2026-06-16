@@ -181,9 +181,11 @@ class watchmysql {
             'notify_admin' => '1',
             'notify_user' => '1',
             'kill_connections' => '1',
-            'connection_limit' => '10',
-            'check_interval' => '900',
+            'connection_limit' => '50',
+            'check_interval' => '30',
             'slow_query_threshold' => '30',
+            'native_user_limits' => '0',
+            'native_user_limits_sync' => 'manual',
             'cpanel' => '1'
         );
 
@@ -237,16 +239,16 @@ class watchmysql {
         if (isset($config['connection_limit']) && is_numeric($config['connection_limit']) && $config['connection_limit'] >= 0) {
             $flat_config .= "connection_limit=" . $config['connection_limit'] . "\n";
         } else {
-            $this->set_error("Invalid connection limit, setting to a default value of 10");
-            $flat_config .= "connection_limit=10\n";
+            $this->set_error("Invalid connection limit, setting to a default value of 50");
+            $flat_config .= "connection_limit=50\n";
         }
 
         // Check Interval
-        if (isset($config['check_interval']) && is_numeric($config['check_interval']) && $config['check_interval'] >= 300) {
+        if (isset($config['check_interval']) && is_numeric($config['check_interval']) && $config['check_interval'] >= 30) {
             $flat_config .= "check_interval=" . $config['check_interval'] . "\n";
         } else {
-            $this->set_error("Invalid check interval, setting to a default value of 900 seconds");
-            $flat_config .= "check_interval=900\n";
+            $this->set_error("Invalid check interval, setting to a default value of 30 seconds");
+            $flat_config .= "check_interval=30\n";
         }
 
         // Slow Query Threshold
@@ -255,6 +257,10 @@ class watchmysql {
         } else {
             $flat_config .= "slow_query_threshold=30\n";
         }
+
+        // Native MySQL MAX_USER_CONNECTIONS
+        $flat_config .= "native_user_limits=" . (($config['native_user_limits'] ?? '0') == '1' ? '1' : '0') . "\n";
+        $flat_config .= "native_user_limits_sync=manual\n";
 
         // cPanel Server
         if (!defined('WATCHMYSQL_DEV') || !WATCHMYSQL_DEV) {
@@ -303,6 +309,66 @@ class watchmysql {
         return true;
     }
 
+
+    public function sync_native_user_limits() {
+        if (!$this->dbh) return false;
+
+        $global_config = $this->get_global_config();
+        if (($global_config['native_user_limits'] ?? '0') != '1') {
+            $this->set_error('Native MySQL user limits are disabled');
+            return false;
+        }
+
+        $users = $this->get_user_list();
+        $user_limits = $this->get_user_limits();
+        $package_limits = $this->get_package_limits();
+        $whitelist = $this->get_whitelist();
+        $updated = 0;
+
+        foreach ($users as $username => $details) {
+            if (isset($whitelist[$username])) continue;
+
+            $limit = intval($global_config['connection_limit'] ?? 50);
+            $plan = $details['PLAN'] ?? '';
+
+            if (isset($package_limits[$plan])) {
+                $limit = intval($package_limits[$plan]);
+            }
+
+            if (isset($user_limits[$username])) {
+                $limit = intval($user_limits[$username]);
+            }
+
+            if ($limit <= 0) continue;
+
+            $pattern = mysqli_real_escape_string($this->dbh, $username . '\_%');
+            $query = "SELECT User, Host FROM mysql.user WHERE User LIKE '" . $pattern . "' ESCAPE '\\\\'";
+            $result = mysqli_query($this->dbh, $query);
+            if ($result === false) {
+                $this->set_error('Failed to read mysql.user for native limit sync');
+                return false;
+            }
+
+            while ($row = mysqli_fetch_assoc($result)) {
+                $mysql_user = $row['User'] ?? '';
+                if (preg_match('/^(root|mysql|system user|event_scheduler)$/', $mysql_user)) continue;
+                if (strpos($mysql_user, $username . '_') !== 0) continue;
+
+                $quoted_user = "'" . mysqli_real_escape_string($this->dbh, $mysql_user) . "'";
+                $quoted_host = "'" . mysqli_real_escape_string($this->dbh, $row['Host'] ?? '') . "'";
+                $alter = "ALTER USER " . $quoted_user . "@" . $quoted_host . " WITH MAX_USER_CONNECTIONS " . intval($limit);
+
+                if (mysqli_query($this->dbh, $alter) === false) {
+                    $this->set_error('Failed to apply native limit for ' . $mysql_user . '@' . ($row['Host'] ?? ''));
+                    return false;
+                }
+                $updated++;
+            }
+        }
+
+        $this->log_event('native_limits', $updated, '-', 'sync_native_user_limits');
+        return $updated;
+    }
 
     public function mysql_global_status($keys = null) {
         if (!$this->dbh) return false;
@@ -392,7 +458,7 @@ class watchmysql {
         // Build summary with effective limits
         $summary = array();
         foreach ($counts as $user => $count) {
-            $limit = intval($global_config['connection_limit'] ?? 10);
+            $limit = intval($global_config['connection_limit'] ?? 50);
             $source = 'Global';
 
             // Check package limit
@@ -826,7 +892,7 @@ class watchmysql {
 
         $result = array();
         foreach ($users as $username => $details) {
-            $limit = intval($global_config['connection_limit'] ?? 10);
+            $limit = intval($global_config['connection_limit'] ?? 50);
             $source = 'Global';
 
             $plan = $details['PLAN'] ?? '-';
